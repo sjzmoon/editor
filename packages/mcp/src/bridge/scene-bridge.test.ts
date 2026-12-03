@@ -1,13 +1,19 @@
 import { beforeEach, describe, expect, test } from 'bun:test'
+import { loadPlugin, nodeRegistry, registerNode } from '@pascal-app/core'
+import { AGENT_OPERATIONS } from '@pascal-app/core/agent-operations'
 import {
+  BaseNode,
   BuildingNode,
   DoorNode,
   ItemNode,
   LevelNode,
+  nodeType,
+  objectId,
   SiteNode,
   WallNode,
   ZoneNode,
 } from '@pascal-app/core/schema'
+import { z } from 'zod'
 import { SceneBridge } from './scene-bridge'
 
 function tick() {
@@ -201,6 +207,137 @@ describe('SceneBridge', () => {
   })
 
   describe('applyPatch', () => {
+    test('a registered schema cannot relax the built-in wall schema', () => {
+      const restore = nodeRegistry._snapshot()
+      try {
+        registerNode({
+          kind: 'wall',
+          schemaVersion: 1,
+          schema: WallNode.omit({ start: true }),
+          category: 'structure',
+          defaults: () => ({}),
+          capabilities: {},
+        })
+        const wall = WallNode.parse({ start: [0, 0], end: [2, 0] })
+        const { start: _start, ...missingStart } = wall
+        expect(() => bridge.applyPatch([{ op: 'create', node: missingStart as WallNode }])).toThrow(
+          /start/,
+        )
+      } finally {
+        restore()
+      }
+    })
+
+    test('accepts registered plugin nodes in create patches and validation', async () => {
+      const restoreRegistry = nodeRegistry._snapshot()
+      const PluginProbe = BaseNode.extend({
+        id: objectId('pluginprobe'),
+        type: nodeType('fixture:mcp-probe'),
+        value: z.number().default(1),
+      })
+
+      try {
+        await loadPlugin({
+          id: 'fixture:mcp-probe-pack',
+          apiVersion: 1,
+          nodes: [
+            {
+              kind: 'fixture:mcp-probe',
+              schemaVersion: 1,
+              schema: PluginProbe,
+              category: 'utility',
+              defaults: () => ({
+                object: 'node',
+                parentId: null,
+                visible: true,
+                metadata: {},
+                value: 1,
+              }),
+              capabilities: {},
+            } as any,
+          ],
+        })
+
+        const level = bridge.findNodes({ type: 'level' })[0]!
+        const probe = PluginProbe.parse({ value: 7 })
+
+        const result = bridge.applyPatch([{ op: 'create', node: probe as any, parentId: level.id }])
+
+        expect(result.createdIds).toContain(probe.id)
+        expect(bridge.getNode(probe.id as any)).toMatchObject({
+          type: 'fixture:mcp-probe',
+          value: 7,
+          parentId: level.id,
+        })
+        expect(bridge.validateScene()).toEqual({ valid: true, errors: [], warnings: [] })
+
+        const invalidProbe = {
+          ...probe,
+          id: 'pluginprobe_invalid',
+          value: 'not-a-number',
+        }
+        expect(() =>
+          bridge.applyPatch([{ op: 'create', node: invalidProbe as any, parentId: level.id }]),
+        ).toThrow(/value/)
+
+        const nodes = bridge.getNodes()
+        bridge.setScene(
+          {
+            ...nodes,
+            [probe.id]: { ...nodes[probe.id]!, value: 'not-a-number' } as any,
+          },
+          bridge.getRootNodeIds(),
+        )
+        const invalidScene = bridge.validateScene()
+        expect(invalidScene.valid).toBe(false)
+        expect(invalidScene.errors).toContainEqual(
+          expect.objectContaining({ nodeId: probe.id, path: 'value' }),
+        )
+      } finally {
+        restoreRegistry()
+      }
+    })
+
+    test('a plugin node updated in its creating patch is parsed once from its raw input', () => {
+      const restore = nodeRegistry._snapshot()
+      try {
+        registerNode({
+          kind: 'fixture:dial',
+          schemaVersion: 1,
+          schema: BaseNode.extend({
+            id: objectId('dial'),
+            type: nodeType('fixture:dial'),
+            heading: z
+              .number()
+              .default(0)
+              .transform((degrees) => (degrees * Math.PI) / 180),
+          }),
+          category: 'utility',
+          defaults: () => ({}),
+          capabilities: {},
+        })
+        const level = bridge.findNodes({ type: 'level' })[0]!
+        const dial = { type: 'fixture:dial', id: 'dial_main', heading: 90 } as any
+
+        bridge.applyPatch([
+          { op: 'create', node: dial, parentId: level.id },
+          { op: 'update', id: dial.id, data: { heading: 180 } as any },
+        ])
+        expect((bridge.getNode(dial.id) as any)?.heading).toBe(Math.PI)
+
+        const before = bridge.getNodes()
+        expect(() =>
+          bridge.applyPatch([
+            { op: 'create', node: { ...dial, id: 'dial_other' }, parentId: level.id },
+            { op: 'update', id: 'dial_other' as any, data: { heading: 'north' } as any },
+          ]),
+        ).toThrow(/heading/)
+        expect(bridge.getNodes()).toEqual(before)
+      } finally {
+        restore()
+      }
+    })
+
     test('applies mixed create/update/delete atomically', async () => {
       const level = bridge.findNodes({ type: 'level' })[0]!
       const wallA = WallNode.parse({ start: [0, 0], end: [2, 0] })
@@ -321,6 +458,32 @@ describe('SceneBridge', () => {
       expect(res.valid).toBe(false)
       expect(res.errors.some((e) => e.nodeId === 'wall_bogus')).toBe(true)
     })
+
+    test('reports a parent cycle that each node schema accepts on its own, as verify_scene does', () => {
+      const siteA = SiteNode.parse({ id: 'site_a', parentId: 'site_b', children: ['site_b'] })
+      const siteB = SiteNode.parse({ id: 'site_b', parentId: 'site_a', children: ['site_a'] })
+      bridge.setScene({ [siteA.id]: siteA, [siteB.id]: siteB }, [])
+
+      const res = bridge.validateScene()
+      expect(res.valid).toBe(false)
+      const message = 'hierarchy cycle detected: site_a -> site_b -> site_a'
+      expect(res.errors).toEqual(
+        expect.arrayContaining([
+          { nodeId: siteA.id, path: 'parentId', message },
+          { nodeId: siteB.id, path: 'parentId', message },
+        ]),
+      )
+
+      const verified = AGENT_OPERATIONS.verify_scene(bridge.getNodes(), {}, { activeLevelId: null })
+      expect(verified.result.valid).toBe(false)
+      expect(verified.result.issues).toEqual(
+        expect.arrayContaining(
+          res.errors.map(({ nodeId, path }) =>
+            expect.objectContaining({ type: 'schema_invalid', nodeId, path }),
+          ),
+        ),
+      )
+    })
   })
 
   describe('traversal: site quirk & generic helpers', () => {
@@ -437,6 +600,29 @@ describe('SceneBridge', () => {
       bridge.loadJSON({ ...snap, installedPlugins: ['pascal:trees'] })
 
       expect(bridge.exportJSON().installedPlugins).toEqual(['pascal:trees'])
+    })
+
+    // `setScene` resets `collections` and `materials` to `{}` unless they are
+    // in its `extra` bag, so anything applied after it is silently discarded.
+    // These two round trips are what catch a regression back to that.
+    test('loadJSON round-trips the material palette', () => {
+      const materials = {
+        mat_1: { id: 'mat_1', name: 'Oak', material: { preset: 'wood' } },
+      }
+      bridge.loadJSON({ ...bridge.exportJSON(), materials } as never)
+
+      expect(bridge.exportJSON().materials).toEqual(materials)
+    })
+
+    test('loadJSON round-trips collections', () => {
+      const snap = bridge.exportJSON()
+      const nodeId = Object.keys(snap.nodes)[0]!
+      const collections = {
+        collection_1: { id: 'collection_1', name: 'Refs', nodeIds: [nodeId] },
+      }
+      bridge.loadJSON({ ...snap, collections } as never)
+
+      expect(bridge.exportJSON().collections).toEqual(collections)
     })
 
     test('legacy graphs do not become explicitly uninstalled on export', () => {

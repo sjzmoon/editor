@@ -1,4 +1,7 @@
 import { get, set } from 'idb-keyval'
+import { isSchemeRelativeUrl } from '../schema/asset-url'
+import { ARTIFACT_URL_PREFIX, resolveArtifactUrl } from './artifact-store'
+import { randomId } from './random-id'
 
 export const ASSET_PREFIX = 'asset_data:'
 
@@ -9,7 +12,7 @@ const urlCache = new Map<string, string>()
  * Save a file to IndexedDB and return a custom protocol URL
  */
 export async function saveAsset(file: File): Promise<string> {
-  const id = crypto.randomUUID()
+  const id = randomId()
   await set(`${ASSET_PREFIX}${id}`, file)
   return `asset://${id}`
 }
@@ -20,11 +23,14 @@ export async function saveAsset(file: File): Promise<string> {
  */
 export async function loadAssetUrl(url: string): Promise<string | null> {
   if (!url) return null
+  if (isSchemeRelativeUrl(url)) return null
 
   // If it's already a blob or http URL, return as is
   if (url.startsWith('blob:') || url.startsWith('http')) {
     return url
   }
+
+  if (url.startsWith(ARTIFACT_URL_PREFIX)) return resolveArtifactUrl(url)
 
   // Handle our custom asset protocol
   if (url.startsWith('asset://')) {

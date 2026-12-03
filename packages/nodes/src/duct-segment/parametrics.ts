@@ -1,7 +1,9 @@
-import { type DuctFittingNode, type ParametricDescriptor, useScene } from '@pascal-app/core'
+import type { AnyNode, DuctFittingNode, ParametricDescriptor } from '@pascal-app/core'
 import { Vector3 } from 'three'
 import { getDuctFittingPorts } from '../duct-fitting/ports'
-import { rollToContinueAcrossElbow } from './geometry'
+import { findAutomaticRunEndCapIds } from '../shared/automatic-run-end-cap'
+import { fittingDeletionPlansForRun } from '../shared/fitting-deletion-cleanup'
+import { rollToContinueAcrossElbow } from './profile'
 import type { DuctSegmentNode } from './schema'
 
 /** A run endpoint sitting this close to a collar counts as mated. */
@@ -23,7 +25,10 @@ function dist2(a: readonly [number, number, number], b: readonly [number, number
  * lands 90° off the elbow it rises from. Returns null when no fitting is
  * mated (roll 0 — the natural horizontal orientation — is correct).
  */
-function rollFromMatedFitting(duct: DuctSegmentNode): number | null {
+function rollFromMatedFitting(
+  duct: DuctSegmentNode,
+  nodes: Readonly<Record<string, AnyNode | undefined>>,
+): number | null {
   if (duct.path.length < 2) return null
   const first = duct.path[0]!
   const last = duct.path[duct.path.length - 1]!
@@ -32,8 +37,8 @@ function rollFromMatedFitting(duct: DuctSegmentNode): number | null {
     { point: last, away: duct.path[duct.path.length - 2]! },
   ]
   const tol2 = MATE_TOL_M * MATE_TOL_M
-  for (const node of Object.values(useScene.getState().nodes)) {
-    if (node.type !== 'duct-fitting') continue
+  for (const node of Object.values(nodes)) {
+    if (node?.type !== 'duct-fitting') continue
     const fitting = node as DuctFittingNode
     if (fitting.fittingType === 'reducer') continue
     const ports = getDuctFittingPorts(fitting)
@@ -45,9 +50,9 @@ function rollFromMatedFitting(duct: DuctSegmentNode): number | null {
       // the tee's run when this duct is the branch.
       const source = ports.find((p) => p.id !== mated.id && p.id !== 'branch')
       if (!source) continue
-      const srcDuct = Object.values(useScene.getState().nodes).find(
+      const srcDuct = Object.values(nodes).find(
         (n) =>
-          n.type === 'duct-segment' &&
+          n?.type === 'duct-segment' &&
           n.id !== duct.id &&
           ((n as DuctSegmentNode).path.length >= 2
             ? dist2((n as DuctSegmentNode).path[0]!, source.position) <= tol2 ||
@@ -83,18 +88,69 @@ export const ductSegmentParametrics: ParametricDescriptor<DuctSegmentNode> = {
   // the world-axis fallback. Spiral is a round-only construction, so a
   // non-round run can never hold it: leaving round (or picking spiral on
   // a rect / oval run) falls back to plain sheet metal.
-  derive: (next, patch) => {
-    const out: Partial<DuctSegmentNode> = {}
+  derive: (next, patch, _previous, nodes = {}) => {
+    const out: Partial<DuctSegmentNode> = next.autoHangers
+      ? {
+          hangerStyle: next.hangerStyle ?? 'single',
+          hangerSpacing: next.hangerSpacing ?? 1.5,
+          hangerMaxReach: next.hangerMaxReach ?? 2,
+        }
+      : {}
     if (next.ductMaterial === 'spiral' && next.shape !== 'round') {
       out.ductMaterial = 'sheet-metal'
     }
     if ('shape' in patch && next.shape !== 'round') {
-      const roll = rollFromMatedFitting(next)
+      const roll = rollFromMatedFitting(next, nodes)
       if (roll !== null) out.roll = roll
     }
     return out
   },
+  onDelete: (duct, nodes, _pendingDeleteIds, requestedDeleteIds) =>
+    fittingDeletionPlansForRun(duct, nodes, requestedDeleteIds, true).flatMap(
+      (plan) => plan.updates,
+    ),
+  onDeleteCascade: (duct, nodes, _pendingDeleteIds, requestedDeleteIds) => [
+    ...findAutomaticRunEndCapIds(duct.id, nodes, 'duct-fitting'),
+    ...fittingDeletionPlansForRun(duct, nodes, requestedDeleteIds, false).flatMap((plan) =>
+      plan.deleteFitting ? [plan.fittingId, ...plan.cascadeDeleteIds] : [],
+    ),
+  ],
+  trailingSection: () => import('./edit-inspector'),
   groups: [
+    {
+      label: 'Hangers',
+      fields: [
+        { key: 'autoHangers', label: 'Auto hangers', kind: 'boolean' },
+        {
+          key: 'hangerStyle',
+          label: 'Hanger lines',
+          kind: 'enum',
+          options: ['single', 'double'],
+          display: 'segmented',
+          visibleIf: (n) => !!n.autoHangers,
+        },
+        {
+          key: 'hangerSpacing',
+          label: 'Spacing',
+          kind: 'number',
+          unit: 'm',
+          min: 0.05,
+          max: 1000,
+          step: 0.1,
+          visibleIf: (n) => !!n.autoHangers,
+        },
+        {
+          key: 'hangerMaxReach',
+          label: 'Maximum reach',
+          kind: 'number',
+          unit: 'm',
+          min: 0.01,
+          max: 1000,
+          step: 0.1,
+          visibleIf: (n) => !!n.autoHangers,
+        },
+      ],
+    },
     {
       label: 'Air',
       fields: [
@@ -103,39 +159,6 @@ export const ductSegmentParametrics: ParametricDescriptor<DuctSegmentNode> = {
           kind: 'enum',
           options: ['supply', 'return'],
           display: 'segmented',
-        },
-        {
-          key: 'shape',
-          kind: 'enum',
-          options: ['round', 'rect', 'oval'],
-          display: 'segmented',
-        },
-        {
-          key: 'diameter',
-          kind: 'number',
-          unit: 'in',
-          min: 4,
-          max: 24,
-          step: 1,
-          visibleIf: (n) => n.shape === 'round',
-        },
-        {
-          key: 'width',
-          kind: 'number',
-          unit: 'in',
-          min: 4,
-          max: 60,
-          step: 1,
-          visibleIf: (n) => n.shape !== 'round',
-        },
-        {
-          key: 'height',
-          kind: 'number',
-          unit: 'in',
-          min: 3,
-          max: 40,
-          step: 1,
-          visibleIf: (n) => n.shape !== 'round',
         },
       ],
     },

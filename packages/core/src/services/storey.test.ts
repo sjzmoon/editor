@@ -6,12 +6,15 @@ import { DEFAULT_LEVEL_HEIGHT } from './level-height'
 import {
   CEILING_CLAMP_MARGIN,
   getCeilingClampBound,
+  getCeilingMinHeight,
   getCoveringSlabUndersideAt,
   getLevelAbove,
   getLevelBelow,
   getLevelElevations,
   getStoredLevelHeight,
   getWallPlaneTop,
+  isLevelBelowGrade,
+  levelPlateUndersideWorldY,
 } from './storey'
 
 const buildNodes = (list: AnyNode[]): Record<AnyNodeId, AnyNode> =>
@@ -20,13 +23,19 @@ const buildNodes = (list: AnyNode[]): Record<AnyNodeId, AnyNode> =>
 const level = (
   id: string,
   ordinal: number,
-  opts: { height?: number; parentId?: string | null; children?: string[] } = {},
+  opts: {
+    baseElevation?: number
+    height?: number
+    parentId?: string | null
+    children?: string[]
+  } = {},
 ): LevelNode =>
   LevelNode.parse({
     id,
     level: ordinal,
     parentId: opts.parentId ?? null,
     children: opts.children ?? [],
+    ...(opts.baseElevation === undefined ? {} : { baseElevation: opts.baseElevation }),
     ...(opts.height === undefined ? {} : { height: opts.height }),
   })
 
@@ -111,6 +120,45 @@ describe('getLevelElevations', () => {
     expect(elevations.get('level_b1')?.baseY).toBe(4)
     expect(elevations.get('level_a2')?.buildingId).toBe('building_a')
     expect(elevations.get('level_b1')?.buildingId).toBe('building_b')
+  })
+
+  test('applies an offset to its level and every higher level in the same building', () => {
+    const nodes = buildNodes([
+      building('building_a', ['level_a0', 'level_a1', 'level_a2']),
+      building('building_b', ['level_b0', 'level_b1']),
+      level('level_a0', 0, { height: 2.5, parentId: 'building_a' }),
+      level('level_b0', 0, { height: 3, parentId: 'building_b' }),
+      level('level_a1', 1, {
+        baseElevation: 1.25,
+        height: 3,
+        parentId: 'building_a',
+      }),
+      level('level_b1', 1, { height: 3, parentId: 'building_b' }),
+      level('level_a2', 2, { height: 2.8, parentId: 'building_a' }),
+    ])
+
+    const elevations = getLevelElevations(nodes)
+    expect(elevations.get('level_a0')?.baseY).toBe(0)
+    expect(elevations.get('level_b0')?.baseY).toBe(0)
+    expect(elevations.get('level_a1')?.baseY).toBe(3.75)
+    expect(elevations.get('level_b1')?.baseY).toBe(3)
+    expect(elevations.get('level_a2')?.baseY).toBe(6.75)
+  })
+
+  test('allows negative offsets', () => {
+    const nodes = buildNodes([
+      building('building_a', ['level_ground', 'level_first']),
+      level('level_ground', 0, {
+        baseElevation: -0.75,
+        height: 2.5,
+        parentId: 'building_a',
+      }),
+      level('level_first', 1, { height: 3, parentId: 'building_a' }),
+    ])
+
+    const elevations = getLevelElevations(nodes)
+    expect(elevations.get('level_ground')?.baseY).toBe(-0.75)
+    expect(elevations.get('level_first')?.baseY).toBe(1.75)
   })
 
   test('negative ordinals stack from the lowest level up', () => {
@@ -276,11 +324,12 @@ describe('getLevelBelow', () => {
 
 // Two stacked levels in one building; `slabs` become children of the level
 // above the queried one.
-const stackedNodes = (slabs: SlabNode[], queriedHeight = 2.5) =>
+const stackedNodes = (slabs: SlabNode[], queriedHeight = 2.5, aboveBaseElevation = 0) =>
   buildNodes([
     building('building_a', ['level_0', 'level_1']),
     level('level_0', 0, { height: queriedHeight, parentId: 'building_a' }),
     level('level_1', 1, {
+      baseElevation: aboveBaseElevation,
       height: 2.5,
       parentId: 'building_a',
       children: slabs.map((node) => node.id),
@@ -294,6 +343,17 @@ describe('getCoveringSlabUndersideAt', () => {
     // storeyHeight + (0 - 0.3) = 2.2 over the queried level's floor.
     const nodes = stackedNodes([slabNode('slab_deck', { elevation: 0, thickness: 0.3 })])
     expect(getCoveringSlabUndersideAt('level_0', nodes, 2, 2)).toBeCloseTo(2.2)
+  })
+
+  test('includes positive and negative offsets in the covering plane', () => {
+    const slab = slabNode('slab_deck', { elevation: 0, thickness: 0.3 })
+
+    expect(getCoveringSlabUndersideAt('level_0', stackedNodes([slab], 2.5, 0.4), 2, 2)).toBeCloseTo(
+      2.6,
+    )
+    expect(
+      getCoveringSlabUndersideAt('level_0', stackedNodes([slab], 2.5, -0.4), 2, 2),
+    ).toBeCloseTo(1.8)
   })
 
   test('returns null outside the slab polygon', () => {
@@ -356,6 +416,14 @@ describe('getWallPlaneTop', () => {
   test('a flush thick deck above clamps the plane to its underside', () => {
     const nodes = stackedNodes([slabNode('slab_deck', { elevation: 0, thickness: 0.3 })])
     expect(getWallPlaneTop(wallAt([0.5, 2], [3.5, 2]), 'level_0', nodes)).toBeCloseTo(2.2)
+  })
+
+  test('uses offset-aware floor spacing for positive and negative wall clamps', () => {
+    const slab = slabNode('slab_deck', { elevation: 0, thickness: 0.3 })
+    const wall = wallAt([0.5, 2], [3.5, 2])
+
+    expect(getWallPlaneTop(wall, 'level_0', stackedNodes([slab], 2.5, 0.4))).toBeCloseTo(2.6)
+    expect(getWallPlaneTop(wall, 'level_0', stackedNodes([slab], 2.5, -0.4))).toBeCloseTo(1.8)
   })
 
   test('a slab covering only part of the span clamps via the min of the samples', () => {
@@ -471,6 +539,17 @@ describe('getCeilingClampBound', () => {
     )
   })
 
+  test('uses offset-aware floor spacing for positive and negative ceiling clamps', () => {
+    const slab = slabNode('slab_deck', { elevation: 0, thickness: 0.3 })
+
+    expect(
+      getCeilingClampBound('level_0', stackedNodes([slab], 2.5, 0.4), ceilingPolygon),
+    ).toBeCloseTo(2.6 - CEILING_CLAMP_MARGIN)
+    expect(
+      getCeilingClampBound('level_0', stackedNodes([slab], 2.5, -0.4), ceilingPolygon),
+    ).toBeCloseTo(1.8 - CEILING_CLAMP_MARGIN)
+  })
+
   test('a slab covering only the interior is caught by the centroid sample', () => {
     // Deck hovers over the middle of the ceiling — every vertex sample
     // misses, only the centroid (2, 2) lands inside it.
@@ -523,5 +602,126 @@ describe('getCeilingClampBound', () => {
     expect(getCeilingClampBound('level_0', nodes, maxSideStrip)).toBeCloseTo(
       2.2 - CEILING_CLAMP_MARGIN,
     )
+  })
+})
+
+describe('getCeilingMinHeight', () => {
+  // Ground 3.2 m + upper 3.2 m: the roof level's floor sits 6.4 m above grade.
+  const roofStack = () =>
+    buildNodes([
+      building('building_a', ['level_0', 'level_1', 'level_roof']),
+      level('level_0', 0, { height: 3.2, parentId: 'building_a' }),
+      level('level_1', 1, { height: 3.2, parentId: 'building_a' }),
+      level('level_roof', 2, { height: 2.5, parentId: 'building_a' }),
+    ])
+
+  test('a level above grade lets a ceiling hang down to grade', () => {
+    const nodes = roofStack()
+    expect(getCeilingMinHeight('level_roof', nodes, 0.5)).toBeCloseTo(-6.39)
+    expect(getCeilingMinHeight('level_1', nodes, 0)).toBeCloseTo(-3.19)
+  })
+
+  test('the ground storey keeps the caller floor unchanged', () => {
+    const nodes = roofStack()
+    expect(getCeilingMinHeight('level_0', nodes, 0.5)).toBe(0.5)
+    expect(getCeilingMinHeight('level_0', nodes, 0)).toBe(0)
+  })
+
+  test('an unresolvable level keeps the caller floor', () => {
+    expect(getCeilingMinHeight('level_missing', roofStack(), 0.5)).toBe(0.5)
+  })
+})
+
+describe('isLevelBelowGrade', () => {
+  /** A basement and the storey over it, each standing on one slab: the owner's numbers (13 Oct). */
+  const stack = (
+    basement: { baseElevation: number; height: number },
+    slabTop: number,
+    position: [number, number, number] = [0, 0, 0],
+  ) => {
+    const slab = (id: string, parentId: string) =>
+      SlabNode.parse({
+        id,
+        parentId,
+        polygon: [
+          [0, 0],
+          [4, 0],
+          [4, 4],
+        ],
+        elevation: slabTop,
+      })
+    return buildNodes([
+      BuildingNode.parse({ id: 'building_a', children: ['level_b', 'level_g'], position }),
+      level('level_b', -1, { ...basement, parentId: 'building_a', children: ['slab_b'] }),
+      level('level_g', 0, { height: 3, parentId: 'building_a', children: ['slab_g'] }),
+      slab('slab_b', 'level_b'),
+      slab('slab_g', 'level_g'),
+    ])
+  }
+  // The villa: Lower Ground at -3.63 m, 3.4 m tall, on a 0.28 m plate: its floor at -3.35 m.
+  const villa = stack({ baseElevation: -3.63, height: 3.4 }, 0.28)
+  // The Victor: parking at -2.66 m but 2.5 m tall, on 0.05 m slabs: Floor 1 sits at -0.11 m.
+  const victor = stack({ baseElevation: -2.66, height: 2.5 }, 0.05)
+
+  test("the villa's Lower Ground is below grade and the storey over it is not", () => {
+    expect(isLevelBelowGrade(villa, 'level_b')).toBe(true)
+    expect(isLevelBelowGrade(villa, 'level_g')).toBe(false)
+  })
+
+  test("the Victor's parking is below grade; its Floor 1, a few centimetres under the lawn, is not", () => {
+    expect(isLevelBelowGrade(victor, 'level_b')).toBe(true)
+    expect(isLevelBelowGrade(victor, 'level_g')).toBe(false)
+  })
+
+  test("the building's own height on the site lifts its floors", () => {
+    const raised = stack({ baseElevation: -3.63, height: 3.4 }, 0.28, [0, 3.5, 0])
+    expect(isLevelBelowGrade(raised, 'level_b')).toBe(false)
+  })
+
+  test('an id that is no level is not below grade', () => {
+    expect(isLevelBelowGrade(villa, 'level_missing')).toBe(false)
+    expect(isLevelBelowGrade(villa, 'slab_b')).toBe(false)
+  })
+})
+
+describe('levelPlateUndersideWorldY', () => {
+  const house = (
+    slabs: Array<{ id: string; elevation?: number; thickness?: number; recessed?: boolean }>,
+  ) =>
+    buildNodes([
+      BuildingNode.parse({ id: 'building_a', children: ['level_b'], position: [0, -2.7, 0] }),
+      level('level_b', -1, {
+        height: 2.9,
+        parentId: 'building_a',
+        children: slabs.map((slab) => slab.id),
+      }),
+      ...slabs.map((slab) => slabNode(slab.id, { ...slab })),
+    ])
+
+  test('is the underside of the lowest plate, never above the walls’ base', () => {
+    // The default plate: its top is 0.05 over the base and it is 0.05 thick, so the base is the underside.
+    expect(levelPlateUndersideWorldY(house([{ id: 'slab_a' }]), 'level_b')).toBeCloseTo(-2.7, 9)
+    // A thick plate reaches under the base; a raised one leaves the base the lowest.
+    expect(
+      levelPlateUndersideWorldY(house([{ id: 'slab_a', thickness: 0.2 }]), 'level_b'),
+    ).toBeCloseTo(-2.7 + 0.05 - 0.2, 9)
+    expect(
+      levelPlateUndersideWorldY(house([{ id: 'slab_a', elevation: 0.28 }]), 'level_b'),
+    ).toBeCloseTo(-2.7, 9)
+  })
+
+  test('takes the lowest of several plates and skips a recessed one', () => {
+    const nodes = house([
+      { id: 'slab_a' },
+      { id: 'slab_b', elevation: 0, thickness: 0.3 },
+      { id: 'slab_c', elevation: -1, thickness: 0.1, recessed: true },
+    ])
+    expect(levelPlateUndersideWorldY(nodes, 'level_b')).toBeCloseTo(-2.7 - 0.3, 9)
+  })
+
+  test('is the walls’ base for a level with no plate, and null for an id that is no level', () => {
+    expect(levelPlateUndersideWorldY(house([]), 'level_b')).toBeCloseTo(-2.7, 9)
+    expect(levelPlateUndersideWorldY(house([{ id: 'slab_a' }]), 'slab_a')).toBeNull()
+    expect(levelPlateUndersideWorldY(house([]), 'level_missing')).toBeNull()
   })
 })

@@ -14,13 +14,11 @@ import {
   constructionDimensionRequiredAnchorCount,
   getWallArcData,
   getWallCurveFrameAt,
-  getWallThickness,
-} from '@pascal-app/core'
-import {
+  getWallLocalFaceZ,
   readFloorplanContext,
   readFloorplanMetricNotationOverride,
   withFloorplanGeometryMetadata,
-} from '@pascal-app/editor'
+} from '@pascal-app/core'
 import { resolveMeasurementAnchor } from '../measurement/resolve'
 import {
   type ConstructionLengthFormatOptions,
@@ -129,7 +127,7 @@ function resolveDimensionAnchor(
   anchor: MeasurementAnchor,
   ctx: GeometryContext,
 ): ReturnType<typeof resolveMeasurementAnchor> {
-  const resolved = resolveMeasurementAnchor(anchor, (id) => ctx.resolve(id))
+  const resolved = resolveMeasurementAnchor(anchor, (id) => ctx.resolve(id), ctx.sceneNodes)
   if (Array.isArray(anchor) || resolved.dangling) return resolved
   if (!supportsWallDatum(anchor.reference.featureId)) return resolved
 
@@ -203,7 +201,7 @@ function wallDatumOffset(
   side: 1 | -1,
 ): number {
   if (policy === 'centerline') return 0
-  return (getWallThickness(wall) / 2) * side
+  return getWallLocalFaceZ(wall, side > 0 ? 'a' : 'b')
 }
 
 function wallEndpointDatumExtension(
@@ -231,7 +229,7 @@ function wallEndpointDatumExtension(
       candidate?.type !== 'wall' ||
       candidate.id === wall.id ||
       getWallArcData(candidate) ||
-      (!pointsCoincide(endpoint, candidate.start) && !pointsCoincide(endpoint, candidate.end))
+      !(pointsCoincide(endpoint, candidate.start) || pointsCoincide(endpoint, candidate.end))
     ) {
       continue
     }
@@ -565,6 +563,10 @@ function dimensionGeometry(
     textPosition: node.textPosition,
     text,
     stroke,
+    // A typed value that could not drive geometry falls back to
+    // `textOverride`; the renderer badges it so the drawing never lies
+    // about being associative.
+    overridden: node.textOverride !== null,
   }
 }
 

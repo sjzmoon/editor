@@ -3,8 +3,15 @@
 import {
   type AlignmentAnchor,
   type AnyNodeId,
+  buildMeasurementAngleArcPoints,
   collectAlignmentAnchors,
   emitter,
+  formatAngleRadians,
+  formatAreaLabel,
+  formatLinearMeasurement,
+  formatVolumeLabel,
+  getLinearUnitLabel,
+  type LinearUnit,
   type MeasurementFeatureAnchor,
   type MeasurementSnapKind,
   measurementAngle,
@@ -14,38 +21,35 @@ import {
   measurementFeatureLength,
   measurementPerimeter,
   measurementPrismVolume,
+  metersToLinearUnit,
+  parseLinearMeasurementInput,
   sceneRegistry,
+  useLocale,
   useScene,
 } from '@pascal-app/core'
 import {
-  buildMeasurementAngleArcPoints,
   commitMeasurementDraft,
   EDITOR_LAYER,
   finishMeasurementDraft,
-  formatAngleRadians,
-  formatAreaLabel,
-  formatLinearMeasurement,
-  formatVolumeLabel,
-  getLinearUnitLabel,
   handleMeasurementDraftEscape,
   isAlignmentGuideActive,
   isGridSnapActive,
-  type LinearUnit,
-  linearUnitToMeters,
-  MEASUREMENT_ACTIVE_COLOR,
   type MeasurementAxis,
   type MeasurementAxisGuide,
   type MeasurementKind,
   type MeasurementPoint,
   markToolCancelConsumed,
-  measurementPolygonLabelAnchor,
   measurementPolygonMidpoints,
-  metersToLinearUnit,
   useEditor,
   useInteractionScope,
   useMeasurementDraft,
 } from '@pascal-app/editor'
-import { SCENE_LAYER, useViewer } from '@pascal-app/viewer'
+import {
+  MEASUREMENT_ACTIVE_COLOR,
+  measurementPolygonLabelAnchor,
+  setSurfaceRaycastLayers,
+  useViewer,
+} from '@pascal-app/viewer'
 import { Html } from '@react-three/drei'
 import { useFrame, useThree } from '@react-three/fiber'
 import { type FC, useEffect, useMemo, useRef, useState } from 'react'
@@ -435,7 +439,7 @@ export function collectMeasurementAxisSurfaceIntersections(
   const origin = levelObject.localToWorld(new Vector3(...anchor))
   const levelRotation = levelObject.getWorldQuaternion(new Quaternion())
   const raycaster = new Raycaster()
-  raycaster.layers.set(SCENE_LAYER)
+  setSurfaceRaycastLayers(raycaster.layers)
   raycaster.near = 0
   raycaster.far = maxDistance
   const intersections: MeasurementAxisSurfaceIntersection[] = []
@@ -727,7 +731,13 @@ export function associateSurfaceHit(
   const nodes = useScene.getState().nodes
   const node = nodes[hit.targetNodeId as AnyNodeId]
   if (!node) return hit
-  const match = matchMeasurementFeatureForNode(node, (id) => nodes[id], hit.point, maxDistance)
+  const match = matchMeasurementFeatureForNode(
+    node,
+    (id) => nodes[id],
+    hit.point,
+    maxDistance,
+    nodes,
+  )
   if (!match) return hit
   return {
     ...hit,
@@ -767,9 +777,12 @@ export function closestMeasurementExtrusionHeight(
   return Number.isFinite(height) ? height : null
 }
 
-export function parseMeasurementExtrusionHeight(value: string, unit: LinearUnit): number | null {
-  const numericValue = Number.parseFloat(value)
-  return Number.isFinite(numericValue) ? linearUnitToMeters(numericValue, unit) : null
+export function parseMeasurementExtrusionHeight(
+  value: string,
+  unit: LinearUnit,
+  locale = 'en',
+): number | null {
+  return parseLinearMeasurementInput(value, unit, locale)
 }
 
 function extrusionHeightFromPointer(
@@ -1224,6 +1237,7 @@ function DraftLabel({
 
 function DraftExtrusionControl({ position }: { position: Vector3 }) {
   const unit = useViewer((state) => state.unit)
+  const locale = useLocale()
   const extrusionHeight = useMeasurementDraft((state) => state.extrusionHeight)
   const points = useMeasurementDraft((state) => state.points)
   const baseNormal = useMeasurementDraft((state) => state.baseNormal)
@@ -1245,11 +1259,11 @@ function DraftExtrusionControl({ position }: { position: Vector3 }) {
     setValue(next)
     useMeasurementDraft
       .getState()
-      .setExtrusionHeight('3d', parseMeasurementExtrusionHeight(next, unit) ?? 0)
+      .setExtrusionHeight('3d', parseMeasurementExtrusionHeight(next, unit, locale) ?? 0)
   }
 
   const commit = () => {
-    const height = parseMeasurementExtrusionHeight(value, unit)
+    const height = parseMeasurementExtrusionHeight(value, unit, locale)
     if (height === null) {
       useMeasurementDraft.getState().setExtrusionHeight('3d', 0)
       return
@@ -1313,7 +1327,7 @@ function DraftExtrusionControl({ position }: { position: Vector3 }) {
             }}
             placeholder="0"
             step="0.1"
-            type="number"
+            type="text"
             value={value}
           />
           <span className="pointer-events-none absolute inset-y-0 right-2 flex items-center text-muted-foreground text-xs">
@@ -1353,6 +1367,7 @@ const MeasurementDraftPreview: FC<{
   const extrusionHeight = useMeasurementDraft((state) => state.extrusionHeight)
   const error = useMeasurementDraft((state) => state.error)
   const unit = useViewer((state) => state.unit)
+  const metricNotation = useViewer((state) => state.metricNotation)
   const axisIntersectionCache = useRef<{
     intersections: QueriedAxisSurfaceIntersection[]
     key: string
@@ -1525,7 +1540,7 @@ const MeasurementDraftPreview: FC<{
       const end = livePoints[livePoints.length - 1]!
       label = {
         position: localToPreviewFrame(levelObject, buildingObject, midpoint(start, end)),
-        text: formatLinearMeasurement(measurementDistance(start, end), unit),
+        text: formatLinearMeasurement(measurementDistance(start, end), unit, metricNotation),
       }
     } else if (kind === 'angle' && livePoints.length >= 3) {
       const anglePoints = livePoints.slice(0, 3) as [
@@ -1547,7 +1562,11 @@ const MeasurementDraftPreview: FC<{
           text:
             kind === 'area'
               ? `A ${formatAreaLabel(measurementArea(livePoints), unit)}`
-              : `P ${formatLinearMeasurement(measurementPerimeter(livePoints), unit)}`,
+              : `P ${formatLinearMeasurement(
+                  measurementPerimeter(livePoints),
+                  unit,
+                  metricNotation,
+                )}`,
         }
       }
     } else if (kind === 'volume' && points.length >= 3 && baseNormal) {
@@ -1603,6 +1622,7 @@ const MeasurementDraftPreview: FC<{
     hoverOwner,
     kind,
     levelId,
+    metricNotation,
     points,
     stage,
     surfaceQuery,
@@ -1769,7 +1789,7 @@ export const MeasurementTool: FC = () => {
   const surfaceQuery = useMemo(() => createMeasurementSurfaceQuerySession(scene), [scene])
 
   useEffect(() => {
-    raycaster.current.layers.set(SCENE_LAYER)
+    setSurfaceRaycastLayers(raycaster.current.layers)
   }, [])
 
   useEffect(() => () => surfaceQuery.dispose(), [surfaceQuery])

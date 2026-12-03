@@ -5,7 +5,7 @@
     "build": {
       "dependsOn": ["^build"],
       "inputs": ["$TURBO_DEFAULT$", ".env*"],
-      "outputs": [".next/**", "!.next/cache/**", "dist/**"],
+      "outputs": [".next/**", "!.next/cache/**", "dist/**", "tsconfig.tsbuildinfo"],
       "env": [
         "SKIP_ENV_VALIDATION",
         "BETTER_AUTH_SECRET",
@@ -16,7 +16,8 @@
         "POSTGRES_URL",
         "NEXT_PUBLIC_SUPABASE_URL",
         "NEXT_PUBLIC_SUPABASE_ANON_KEY",
-        "SUPABASE_SERVICE_ROLE_KEY"
+        "SUPABASE_SERVICE_ROLE_KEY",
+        "PASCAL_PORTABLE_BUILD"
       ]
     },
     "lint": {
@@ -24,6 +25,40 @@
     },
     "check-types": {
       "dependsOn": ["^build", "^check-types"]
+    },
+    "test": {
+      "dependsOn": ["^build"],
+      "outputs": []
+    },
+    "@pascal-app/core#test": {
+      "dependsOn": ["build"],
+      "outputs": []
+    },
+    "@pascal-app/viewer#test": {
+      "dependsOn": ["build"],
+      "outputs": []
+    },
+    "@pascal-app/mcp#test": {
+      "dependsOn": ["build"],
+      "outputs": []
+    },
+    "@pascal-app/nodes#test": {
+      "dependsOn": ["build"],
+      "outputs": []
+    },
+    "//#test:i18n-scripts": {
+      "dependsOn": ["@pascal-app/core#build"],
+      "inputs": [
+        "scripts/i18n*.ts",
+        "lingui.config.ts",
+        "i18n/**",
+        "packages/core/src/i18n/**",
+        "packages/editor/package.json",
+        "packages/editor/src/index.tsx",
+        "packages/editor/src/i18n/**",
+        "packages/nodes/src/index.ts"
+      ],
+      "outputs": []
     },
     "dev": {
       "dependsOn": ["^build"],

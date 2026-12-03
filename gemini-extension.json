@@ -1,0 +1,12 @@
+{
+  "name": "pascal",
+  "version": "0.1.12",
+  "description": "Model buildings in 3D with Pascal through MCP: turn a floor plan into an editable model, explore a renovation change, validate and save it, and share a 3D editor link.",
+  "contextFileName": "skills/README.md",
+  "mcpServers": {
+    "pascal": {
+      "command": "pascal",
+      "args": ["mcp", "connect"]
+    }
+  }
+}

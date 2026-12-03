@@ -1,12 +1,13 @@
 'use client'
 
+import { type MessageDescriptor, usePascalI18n } from '@pascal-app/core'
 import { Plus } from 'lucide-react'
 import type { ComponentType, ReactNode } from 'react'
 import {
   Tooltip,
   TooltipContent,
   TooltipTrigger,
-} from './../../../components/ui/primitives/tooltip'
+} from '@pascal-app/viewer/ui'
 import { cn } from './../../../lib/utils'
 
 export type PanelId = string
@@ -17,6 +18,13 @@ export type ExtraPanel = {
   label: string
   component: ComponentType
   pluginId?: string
+  /** Rail entry that drives the stage (see `SidebarTab.noPanel`); `component` serves the v1 sidebar. */
+  noPanel?: boolean
+  onSelect?: () => void
+  stageActive?: boolean
+  onDeselect?: () => void
+  /** The v2 side menu's heading for this entry (see `SidebarTab.section`). */
+  section?: string
 }
 
 interface IconRailProps {
@@ -27,19 +35,19 @@ interface IconRailProps {
   className?: string
 }
 
-const sitePanel: { id: PanelId; iconSrc: string; label: string } = {
+const sitePanel: { id: PanelId; iconSrc: string; label: MessageDescriptor } = {
   id: 'site',
   iconSrc: '/icons/level.webp',
-  label: 'Site',
+  label: /* i18n */ { id: 'editor.sidebar.iconRail.site', message: 'Site' },
 }
 
-const settingsPanel: { id: PanelId; iconSrc: string; label: string } = {
+const settingsPanel: { id: PanelId; iconSrc: string; label: MessageDescriptor } = {
   id: 'settings',
   iconSrc: '/icons/settings.webp',
-  label: 'Settings',
+  label: /* i18n */ { id: 'editor.sidebar.iconRail.settings', message: 'Settings' },
 }
 
-const panels: { id: PanelId; iconSrc: string; label: string }[] = [sitePanel, settingsPanel]
+const panels: { id: PanelId; iconSrc: string; label: MessageDescriptor }[] = [sitePanel, settingsPanel]
 
 export function IconRail({
   activePanel,
@@ -48,6 +56,7 @@ export function IconRail({
   extraPanels,
   className,
 }: IconRailProps) {
+  const i18n = usePascalI18n()
   const regularExtraPanels = extraPanels?.filter((panel) => !panel.pluginId && panel.id !== 'plugins')
   const pluginPanels = extraPanels?.filter((panel) => panel.pluginId)
   const pluginsPanel = extraPanels?.find((panel) => panel.id === 'plugins')
@@ -60,7 +69,7 @@ export function IconRail({
           <button
             className={cn(
               'flex h-9 w-9 items-center justify-center rounded-lg transition-all',
-              isActive ? 'bg-accent' : 'hover:bg-accent',
+              isActive ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent',
             )}
             onClick={() => onPanelChange(panel.id)}
             type="button"
@@ -102,13 +111,13 @@ export function IconRail({
               <button
                 className={cn(
                   'flex h-9 w-9 items-center justify-center rounded-lg transition-all',
-                  isActive ? 'bg-accent' : 'hover:bg-accent',
+                  isActive ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent',
                 )}
                 onClick={() => onPanelChange(panel.id)}
                 type="button"
               >
                 <img
-                  alt={panel.label}
+                  alt={i18n._(panel.label)}
                   className={cn(
                     'h-6 w-6 object-contain transition-all',
                     !isActive && 'opacity-50 saturate-0',
@@ -117,7 +126,7 @@ export function IconRail({
                 />
               </button>
             </TooltipTrigger>
-            <TooltipContent side="right">{panel.label}</TooltipContent>
+            <TooltipContent side="right">{i18n._(panel.label)}</TooltipContent>
           </Tooltip>
         )
       })}
@@ -133,13 +142,13 @@ export function IconRail({
               <button
                 className={cn(
                   'flex h-9 w-9 items-center justify-center rounded-lg transition-all',
-                  isActive ? 'bg-accent' : 'hover:bg-accent',
+                  isActive ? 'bg-sidebar-accent' : 'hover:bg-sidebar-accent',
                 )}
                 onClick={() => onPanelChange(panel.id)}
                 type="button"
               >
                 <img
-                  alt={panel.label}
+                  alt={i18n._(panel.label)}
                   className={cn(
                     'h-6 w-6 object-contain transition-all',
                     !isActive && 'opacity-50 saturate-0',
@@ -148,7 +157,7 @@ export function IconRail({
                 />
               </button>
             </TooltipTrigger>
-            <TooltipContent side="right">{panel.label}</TooltipContent>
+            <TooltipContent side="right">{i18n._(panel.label)}</TooltipContent>
           </Tooltip>
         )
       })}

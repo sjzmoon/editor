@@ -19,10 +19,36 @@ export type ReshapeDriver = 'tool' | 'floorplan'
 // node, one in-flight reshape. Grouping them as sub-states of `reshaping`
 // (rather than four sibling scopes) keeps the union small while still making
 // "curving and hole-editing at once" unrepresentable.
-export type ReshapeKind = 'curve' | 'hole' | 'endpoint' | 'boundary' | 'control-point' | 'tangent'
+export type ReshapeKind =
+  | 'curve'
+  | 'hole'
+  | 'endpoint'
+  | 'boundary'
+  | 'control-point'
+  | 'tangent'
+  // A kind's own reshape (wall 'split'): mounted from `def.affordanceTools[reshape]`.
+  | 'split'
+  | 'trim'
 
 export type InteractionScope =
   | { kind: 'idle' }
+  | {
+      kind: 'room-divide'
+      nodeId: string
+      levelId: string
+      // The placed points. The first lies on the room's boundary (an open cut)
+      // or inside the room (an island loop); the rest are free points.
+      points: [number, number][]
+      // The boundary the first point sits on, when it sits on one.
+      startBoundaryId?: string
+      // The live point under the pointer and what clicking it would do: start
+      // the path, add a point, finish on the boundary (`edge`), or close the loop.
+      end: [number, number] | null
+      endKind?: 'start' | 'point' | 'edge' | 'close'
+      endBoundaryId?: string
+      valid: boolean
+      message?: string
+    }
   // Placing a fresh node (catalog/preset/build tool). `pressDrag` is the
   // gizmo press-drag flavour (commit on release) vs click-to-place.
   | {
@@ -35,11 +61,31 @@ export type InteractionScope =
       nodeType: string
       view: InteractionView
       pressDrag: boolean
+      driver: 'move-tool' | 'registry-tool'
     }
   // Moving an existing node.
   | { kind: 'moving'; node: AnyNode; nodeId: string; nodeType: string; view: InteractionView }
   // Dragging a resize/translate/rotate handle of a selected node.
   | { kind: 'handle-drag'; nodeId: string; handle: string }
+  // Editing the internal topology of one block. This scope remains
+  // active for the whole edit-mode session so scene selection and whole-node
+  // movement cannot claim the same pointer stream.
+  | {
+      kind: 'mesh-editing'
+      nodeId: string
+      phase: 'selecting' | 'operating'
+      operator?:
+        | 'translate'
+        | 'rotate'
+        | 'scale'
+        | 'extrude'
+        | 'inset'
+        | 'merge'
+        | 'dissolve'
+        | 'loop-cut'
+        | 'bevel'
+        | 'delete'
+    }
   // Click-to-click drafting of a polyline/polygon kind (wall/fence/slab/…).
   | { kind: 'drafting'; tool: string }
   // Reshaping a selected node's geometry (see ReshapeKind). `holeIndex` is set
@@ -66,6 +112,10 @@ export type InteractionScope =
   // (`resolveOverlayPolicy`). A brush that only claimed the scope between
   // pointer-down and -up would flicker all of that back on between dabs.
   | { kind: 'sculpting' }
+  // Point and ask: the pointer belongs to pointing at things for the agent, so selection, handles and
+  // the floating action menu step back (the same active policy as a brush) for as long as the mode
+  // is on. Held by the point-ask session, which leaves the mode if another interaction takes over.
+  | { kind: 'pointing' }
 
 export type InteractionKind = InteractionScope['kind']
 
@@ -85,9 +135,11 @@ export function isActive(scope: InteractionScope): scope is ActiveInteractionSco
 // target no single existing node.
 export function scopeNodeId(scope: InteractionScope): string | null {
   switch (scope.kind) {
+    case 'room-divide':
     case 'placing':
     case 'moving':
     case 'handle-drag':
+    case 'mesh-editing':
     case 'reshaping':
       return scope.nodeId
     default:
@@ -109,6 +161,16 @@ export function movingNodeOf(scope: InteractionScope): AnyNode | null {
 // to selection while this is false.
 export function selectionEnabled(scope: InteractionScope): boolean {
   return scope.kind === 'idle'
+}
+
+export function meshEditScope(
+  nodeId: string,
+  phase: 'selecting' | 'operating' = 'selecting',
+  operator?: Extract<InteractionScope, { kind: 'mesh-editing' }>['operator'],
+): ActiveInteractionScope {
+  return operator
+    ? { kind: 'mesh-editing', nodeId, phase, operator }
+    : { kind: 'mesh-editing', nodeId, phase }
 }
 
 // Derived views of the scope that mirror the legacy `useEditor` flags they
